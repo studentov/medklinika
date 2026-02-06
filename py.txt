@@ -1,0 +1,465 @@
+import sys
+import mysql.connector
+from PyQt5.QtWidgets import *
+from PyQt5.QtCore import *
+from PyQt5.QtGui import *
+import hashlib
+
+
+class MedicalClinic:
+    def __init__(self):
+        self.app = QApplication(sys.argv)
+        self.db = None
+        self.connect_db()
+        self.show_login()
+        sys.exit(self.app.exec_())
+
+    def connect_db(self):
+        try:
+            self.db = mysql.connector.connect(
+                host='localhost',
+                user='root',
+                password='root123',
+                database='medical_clinic'
+            )
+        except:
+            QMessageBox.critical(None, "Ошибка", "Не удалось подключиться к БД")
+
+    def show_login(self):
+        self.login_window = QWidget()
+        self.login_window.setWindowTitle('Медклиника - Вход')
+        self.login_window.setFixedSize(400, 250)
+
+        layout = QVBoxLayout()
+        title = QLabel('Вход в систему')
+        title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet("font-size: 16px; font-weight: bold;")
+
+        self.user_input = QLineEdit()
+        self.user_input.setPlaceholderText('Логин')
+
+        self.pass_input = QLineEdit()
+        self.pass_input.setPlaceholderText('Пароль')
+        self.pass_input.setEchoMode(QLineEdit.Password)
+
+        login_btn = QPushButton('Войти')
+        login_btn.clicked.connect(self.check_login)
+        login_btn.setStyleSheet("""
+            QPushButton {
+                background: #4CAF50;
+                color: white;
+                padding: 10px;
+                font-weight: bold;
+                border-radius: 5px;
+            }
+            QPushButton:hover { background: #45a049; }
+        """)
+
+        layout.addWidget(title)
+        layout.addWidget(self.user_input)
+        layout.addWidget(self.pass_input)
+        layout.addWidget(login_btn)
+
+        self.login_window.setLayout(layout)
+        self.login_window.show()
+
+    def check_login(self):
+        user = self.user_input.text().strip()
+        pwd = self.pass_input.text().strip()
+
+        if not user or not pwd:
+            QMessageBox.warning(self.login_window, "Ошибка", "Введите логин и пароль")
+            return
+
+        pwd_hash = hashlib.sha256(pwd.encode()).hexdigest()
+
+        try:
+            cursor = self.db.cursor(dictionary=True)
+            cursor.execute(
+                "SELECT * FROM users WHERE username=%s AND password_hash=%s",
+                (user, pwd_hash)
+            )
+            account = cursor.fetchone()
+            cursor.close()
+
+            if account:
+                self.login_window.close()
+                if account['role'] == 'admin':
+                    self.show_admin_panel()
+                else:
+                    self.show_doctor_panel()
+            else:
+                QMessageBox.warning(self.login_window, "Ошибка", "Неверные данные")
+        except Exception as e:
+            QMessageBox.critical(self.login_window, "Ошибка", f"Ошибка БД: {e}")
+
+    def show_doctor_panel(self):
+        self.doctor_window = QWidget()
+        self.doctor_window.setWindowTitle('Медклиника - Врач')
+        self.doctor_window.setGeometry(100, 100, 800, 400)
+
+        layout = QVBoxLayout()
+
+        # Заголовок
+        title = QLabel('Пациенты на сегодня')
+        title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet("font-size: 14px; font-weight: bold; margin: 10px;")
+
+        # Таблица пациентов
+        self.patients_table = QTableWidget()
+        self.patients_table.setColumnCount(5)
+        self.patients_table.setHorizontalHeaderLabels([
+            'Время', 'Пациент', 'Жалобы', 'Статус', 'Действия'
+        ])
+
+        # Кнопки
+        btn_layout = QHBoxLayout()
+        refresh_btn = QPushButton('Обновить')
+        refresh_btn.clicked.connect(self.load_patients)
+
+        record_btn = QPushButton('Создать запись')
+        record_btn.clicked.connect(self.create_record)
+
+        btn_layout.addWidget(refresh_btn)
+        btn_layout.addWidget(record_btn)
+        btn_layout.addStretch()
+
+        layout.addWidget(title)
+        layout.addWidget(self.patients_table)
+        layout.addLayout(btn_layout)
+
+        self.doctor_window.setLayout(layout)
+        self.doctor_window.show()
+        self.load_patients()
+
+    def load_patients(self):
+        try:
+            cursor = self.db.cursor(dictionary=True)
+            cursor.execute("""
+                SELECT a.*, p.fio, p.medical_card_number 
+                FROM appointments a
+                JOIN patients p ON a.id_patient = p.id_patient
+                WHERE DATE(a.appointment_date) = CURDATE()
+                ORDER BY a.appointment_time
+            """)
+
+            appointments = cursor.fetchall()
+            cursor.close()
+
+            self.patients_table.setRowCount(len(appointments))
+
+            for row, app in enumerate(appointments):
+                self.patients_table.setItem(row, 0, QTableWidgetItem(str(app['appointment_time'])))
+                self.patients_table.setItem(row, 1, QTableWidgetItem(app['fio']))
+                self.patients_table.setItem(row, 2, QTableWidgetItem(app.get('notes', '')[:30]))
+
+                status_item = QTableWidgetItem(app['status'])
+                if app['status'] == 'Завершён':
+                    status_item.setForeground(QColor('green'))
+                elif app['status'] == 'Запланирован':
+                    status_item.setForeground(QColor('orange'))
+                self.patients_table.setItem(row, 3, status_item)
+
+                # Кнопка завершить
+                if app['status'] == 'Запланирован':
+                    btn = QPushButton('Начать прием')
+                    btn.clicked.connect(lambda checked, app_id=app['id_appointment']:
+                                        self.start_appointment(app_id))
+                    self.patients_table.setCellWidget(row, 4, btn)
+
+            self.patients_table.resizeColumnsToContents()
+
+        except Exception as e:
+            QMessageBox.critical(self.doctor_window, "Ошибка", f"Ошибка: {e}")
+
+    def start_appointment(self, app_id):
+        try:
+            cursor = self.db.cursor()
+            cursor.execute("UPDATE appointments SET status='Завершён' WHERE id_appointment=%s", (app_id,))
+            self.db.commit()
+            cursor.close()
+            self.load_patients()
+        except Exception as e:
+            QMessageBox.critical(self.doctor_window, "Ошибка", f"Ошибка: {e}")
+
+    def create_record(self):
+        dialog = QDialog(self.doctor_window)
+        dialog.setWindowTitle('Медицинская запись')
+        dialog.setFixedSize(400, 300)
+
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+
+        patient_combo = QComboBox()
+        self.load_patients_for_record(patient_combo)
+
+        complaints_edit = QTextEdit()
+        complaints_edit.setMaximumHeight(60)
+
+        diagnosis_edit = QLineEdit()
+        treatment_edit = QTextEdit()
+        treatment_edit.setMaximumHeight(60)
+
+        form.addRow('Пациент:', patient_combo)
+        form.addRow('Жалобы:', complaints_edit)
+        form.addRow('Диагноз:', diagnosis_edit)
+        form.addRow('Лечение:', treatment_edit)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(lambda: self.save_record(
+            dialog, patient_combo.currentData(),
+            complaints_edit.toPlainText(),
+            diagnosis_edit.text(),
+            treatment_edit.toPlainText()
+        ))
+        buttons.rejected.connect(dialog.reject)
+
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+        dialog.exec_()
+
+    def load_patients_for_record(self, combo):
+        try:
+            cursor = self.db.cursor(dictionary=True)
+            cursor.execute("SELECT id_patient, fio FROM patients ORDER BY fio")
+            patients = cursor.fetchall()
+            cursor.close()
+
+            combo.clear()
+            for p in patients:
+                combo.addItem(p['fio'], p['id_patient'])
+        except:
+            pass
+
+    def save_record(self, dialog, patient_id, complaints, diagnosis, treatment):
+        if not all([patient_id, complaints, diagnosis]):
+            QMessageBox.warning(dialog, "Ошибка", "Заполните все поля")
+            return
+
+        try:
+            cursor = self.db.cursor()
+            cursor.execute("""
+                INSERT INTO medical_records (id_patient, complaints, diagnosis_description, treatment_plan, record_date)
+                VALUES (%s, %s, %s, %s, NOW())
+            """, (patient_id, complaints, diagnosis, treatment))
+
+            self.db.commit()
+            cursor.close()
+
+            QMessageBox.information(dialog, "Успех", "Запись сохранена")
+            dialog.accept()
+        except Exception as e:
+            QMessageBox.critical(dialog, "Ошибка", f"Ошибка: {e}")
+
+    def show_admin_panel(self):
+        self.admin_window = QWidget()
+        self.admin_window.setWindowTitle('Медклиника - Админ')
+        self.admin_window.setGeometry(100, 100, 900, 400)
+
+        # Вкладки
+        tabs = QTabWidget()
+
+        # Вкладка 1: Пациенты
+        patients_tab = QWidget()
+        patients_layout = QVBoxLayout(patients_tab)
+
+        patients_title = QLabel('Пациенты')
+        patients_title.setAlignment(Qt.AlignCenter)
+        patients_title.setStyleSheet("font-weight: bold; margin: 10px;")
+
+        self.patients_admin_table = QTableWidget()
+        self.patients_admin_table.setColumnCount(6)
+        self.patients_admin_table.setHorizontalHeaderLabels([
+            '№ карты', 'ФИО', 'Дата рожд.', 'Телефон', 'Страховка', 'Дата рег.'
+        ])
+
+        add_patient_btn = QPushButton('Добавить пациента')
+        add_patient_btn.clicked.connect(self.add_patient)
+
+        patients_layout.addWidget(patients_title)
+        patients_layout.addWidget(self.patients_admin_table)
+        patients_layout.addWidget(add_patient_btn)
+
+        # Вкладка 2: Врачи
+        doctors_tab = QWidget()
+        doctors_layout = QVBoxLayout(doctors_tab)
+
+        doctors_title = QLabel('Врачи')
+        doctors_title.setAlignment(Qt.AlignCenter)
+        doctors_title.setStyleSheet("font-weight: bold; margin: 10px;")
+
+        self.doctors_table = QTableWidget()
+        self.doctors_table.setColumnCount(4)
+        self.doctors_table.setHorizontalHeaderLabels([
+            'ФИО', 'Специализация', 'Телефон', 'Кабинет'
+        ])
+
+        add_doctor_btn = QPushButton('Добавить врача')
+        add_doctor_btn.clicked.connect(self.add_doctor)
+
+        doctors_layout.addWidget(doctors_title)
+        doctors_layout.addWidget(self.doctors_table)
+        doctors_layout.addWidget(add_doctor_btn)
+
+        tabs.addTab(patients_tab, "Пациенты")
+        tabs.addTab(doctors_tab, "Врачи")
+
+        main_layout = QVBoxLayout(self.admin_window)
+        main_layout.addWidget(tabs)
+
+        self.admin_window.show()
+        self.load_patients_admin()
+        self.load_doctors_admin()
+
+    def load_patients_admin(self):
+        try:
+            cursor = self.db.cursor(dictionary=True)
+            cursor.execute("SELECT * FROM patients ORDER BY registration_date DESC")
+            patients = cursor.fetchall()
+            cursor.close()
+
+            self.patients_admin_table.setRowCount(len(patients))
+
+            for row, p in enumerate(patients):
+                self.patients_admin_table.setItem(row, 0, QTableWidgetItem(p['medical_card_number']))
+                self.patients_admin_table.setItem(row, 1, QTableWidgetItem(p['fio']))
+                self.patients_admin_table.setItem(row, 2, QTableWidgetItem(str(p['birth_date'])))
+                self.patients_admin_table.setItem(row, 3, QTableWidgetItem(p['phone']))
+                self.patients_admin_table.setItem(row, 4, QTableWidgetItem(p['insurance_type']))
+                self.patients_admin_table.setItem(row, 5, QTableWidgetItem(str(p['registration_date'])[:10]))
+
+            self.patients_admin_table.resizeColumnsToContents()
+
+        except Exception as e:
+            QMessageBox.critical(self.admin_window, "Ошибка", f"Ошибка: {e}")
+
+    def load_doctors_admin(self):
+        try:
+            cursor = self.db.cursor(dictionary=True)
+            cursor.execute("SELECT * FROM doctors ORDER BY specialization")
+            doctors = cursor.fetchall()
+            cursor.close()
+
+            self.doctors_table.setRowCount(len(doctors))
+
+            for row, d in enumerate(doctors):
+                self.doctors_table.setItem(row, 0, QTableWidgetItem(d['fio']))
+                self.doctors_table.setItem(row, 1, QTableWidgetItem(d['specialization']))
+                self.doctors_table.setItem(row, 2, QTableWidgetItem(d['phone']))
+                self.doctors_table.setItem(row, 3, QTableWidgetItem(str(d['office_number'])))
+
+            self.doctors_table.resizeColumnsToContents()
+
+        except Exception as e:
+            QMessageBox.critical(self.admin_window, "Ошибка", f"Ошибка: {e}")
+
+    def add_patient(self):
+        dialog = QDialog(self.admin_window)
+        dialog.setWindowTitle('Новый пациент')
+        dialog.setFixedSize(400, 300)
+
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+
+        fio_edit = QLineEdit()
+        birth_edit = QDateEdit()
+        birth_edit.setCalendarPopup(True)
+        birth_edit.setDate(QDate(1990, 1, 1))
+
+        phone_edit = QLineEdit()
+        address_edit = QLineEdit()
+        insurance_combo = QComboBox()
+        insurance_combo.addItems(['ОМС', 'ДМС', 'Платно'])
+
+        form.addRow('ФИО:', fio_edit)
+        form.addRow('Дата рождения:', birth_edit)
+        form.addRow('Телефон:', phone_edit)
+        form.addRow('Адрес:', address_edit)
+        form.addRow('Страховка:', insurance_combo)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(lambda: self.save_patient(
+            dialog, fio_edit.text(), birth_edit.date().toString("yyyy-MM-dd"),
+            phone_edit.text(), address_edit.text(), insurance_combo.currentText()
+        ))
+        buttons.rejected.connect(dialog.reject)
+
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+        dialog.exec_()
+
+    def save_patient(self, dialog, fio, birth, phone, address, insurance):
+        if not all([fio, phone, address]):
+            QMessageBox.warning(dialog, "Ошибка", "Заполните обязательные поля")
+            return
+
+        try:
+            cursor = self.db.cursor()
+            cursor.execute("""
+                INSERT INTO patients (medical_card_number, fio, birth_date, phone, address, insurance_type, registration_date)
+                VALUES (%s, %s, %s, %s, %s, %s, NOW())
+            """, (f"NEW/{birth[:4]}", fio, birth, phone, address, insurance))
+
+            self.db.commit()
+            cursor.close()
+
+            QMessageBox.information(dialog, "Успех", "Пациент добавлен")
+            dialog.accept()
+            self.load_patients_admin()
+        except Exception as e:
+            QMessageBox.critical(dialog, "Ошибка", f"Ошибка: {e}")
+
+    def add_doctor(self):
+        dialog = QDialog(self.admin_window)
+        dialog.setWindowTitle('Новый врач')
+        dialog.setFixedSize(400, 250)
+
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+
+        fio_edit = QLineEdit()
+        spec_edit = QLineEdit()
+        phone_edit = QLineEdit()
+        office_edit = QSpinBox()
+        office_edit.setRange(1, 999)
+
+        form.addRow('ФИО:', fio_edit)
+        form.addRow('Специализация:', spec_edit)
+        form.addRow('Телефон:', phone_edit)
+        form.addRow('Кабинет:', office_edit)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(lambda: self.save_doctor(
+            dialog, fio_edit.text(), spec_edit.text(),
+            phone_edit.text(), office_edit.value()
+        ))
+        buttons.rejected.connect(dialog.reject)
+
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+        dialog.exec_()
+
+    def save_doctor(self, dialog, fio, spec, phone, office):
+        if not all([fio, spec]):
+            QMessageBox.warning(dialog, "Ошибка", "Заполните обязательные поля")
+            return
+
+        try:
+            cursor = self.db.cursor()
+            cursor.execute("""
+                INSERT INTO doctors (fio, specialization, phone, office_number, hire_date)
+                VALUES (%s, %s, %s, %s, CURDATE())
+            """, (fio, spec, phone, office))
+
+            self.db.commit()
+            cursor.close()
+
+            QMessageBox.information(dialog, "Успех", "Врач добавлен")
+            dialog.accept()
+            self.load_doctors_admin()
+        except Exception as e:
+            QMessageBox.critical(dialog, "Ошибка", f"Ошибка: {e}")
+
+
+if __name__ == '__main__':
+    MedicalClinic()

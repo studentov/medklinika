@@ -1,0 +1,74 @@
+CREATE DATABASE IF NOT EXISTS medical_clinic;
+USE medical_clinic;
+
+-- Пользователи
+CREATE TABLE users (
+    id_user INT PRIMARY KEY AUTO_INCREMENT,
+    username VARCHAR(50) UNIQUE NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    role ENUM('admin', 'doctor') DEFAULT 'doctor'
+);
+
+-- Пациенты
+CREATE TABLE patients (
+    id_patient INT PRIMARY KEY AUTO_INCREMENT,
+    medical_card_number VARCHAR(20) UNIQUE NOT NULL,
+    fio VARCHAR(255) NOT NULL,
+    birth_date DATE NOT NULL,
+    phone VARCHAR(20) NOT NULL,
+    address TEXT NOT NULL,
+    insurance_type ENUM('ОМС', 'ДМС', 'Платно') DEFAULT 'ОМС',
+    registration_date DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Врачи
+CREATE TABLE doctors (
+    id_doctor INT PRIMARY KEY AUTO_INCREMENT,
+    fio VARCHAR(255) NOT NULL,
+    specialization VARCHAR(100) NOT NULL,
+    phone VARCHAR(20),
+    office_number INT,
+    hire_date DATE
+);
+
+-- Записи на прием
+CREATE TABLE appointments (
+    id_appointment INT PRIMARY KEY AUTO_INCREMENT,
+    id_patient INT NOT NULL,
+    appointment_date DATE NOT NULL,
+    appointment_time TIME NOT NULL,
+    status ENUM('Запланирован', 'Завершён', 'Отменён') DEFAULT 'Запланирован',
+    notes TEXT,
+    FOREIGN KEY (id_patient) REFERENCES patients(id_patient) ON DELETE CASCADE
+);
+
+-- Медицинские записи
+CREATE TABLE medical_records (
+    id_record INT PRIMARY KEY AUTO_INCREMENT,
+    id_patient INT NOT NULL,
+    complaints TEXT,
+    diagnosis_description TEXT,
+    treatment_plan TEXT,
+    record_date DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (id_patient) REFERENCES patients(id_patient) ON DELETE CASCADE
+);
+
+-- Тестовые данные
+INSERT INTO users (username, password_hash, role) VALUES
+('admin', SHA2('admin123', 256), 'admin'),
+('doctor', SHA2('doctor123', 256), 'doctor');
+
+INSERT INTO patients (medical_card_number, fio, birth_date, phone, address, insurance_type) VALUES
+('001/2023', 'Иванов Иван Иванович', '1985-03-15', '+7(495)123-45-67', 'г. Москва, ул. Ленина, д.10', 'ОМС'),
+('002/2023', 'Петрова Анна Сергеевна', '1990-07-22', '+7(495)234-56-78', 'г. Москва, пр. Мира, д.25', 'ДМС');
+
+INSERT INTO doctors (fio, specialization, phone, office_number, hire_date) VALUES
+('Петров Пётр Петрович', 'Терапевт', '+7(495)111-11-11', 101, '2020-01-10'),
+('Иванова Анна Михайловна', 'Кардиолог', '+7(495)222-22-22', 205, '2019-03-15');
+
+INSERT INTO appointments (id_patient, appointment_date, appointment_time, status, notes) VALUES
+(1, CURDATE(), '09:00:00', 'Запланирован', 'Кашель, температура'),
+(2, CURDATE(), '10:30:00', 'Запланирован', 'Профилактический осмотр');
+
+INSERT INTO medical_records (id_patient, complaints, diagnosis_description, treatment_plan) VALUES
+(1, 'Кашель, температура 37.5°C', 'ОРВИ', 'Постельный режим, обильное питье');
